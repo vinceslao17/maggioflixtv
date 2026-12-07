@@ -480,8 +480,6 @@ class SideNavigationRailState extends State<SideNavigationRail> with MountedSetS
   static const _kFullscreen = 'fullscreen';
   static const _kHiddenLibraries = 'hiddenLibraries';
   static const _kServerHeaderPrefix = 'serverHeader';
-  // MaggioFlix: sottomenu Request (Cerca, Le mie richieste).
-  static const _kMyRequests = 'myRequests';
   static const _kLibraryItemPrefix = 'library';
 
   bool _hiddenLibrariesExpanded = false;
@@ -687,7 +685,7 @@ class SideNavigationRailState extends State<SideNavigationRail> with MountedSetS
       _kHome,
       if (hasNowPlaying) _kNowPlaying,
       _kLibraries,
-      if (hasExplore) ...[_kExplore, _kMyRequests],
+      if (hasExplore) _kExplore,
       _kSearch,
       if (_showDownloads) _kDownloads,
       _kSettings,
@@ -783,7 +781,7 @@ class SideNavigationRailState extends State<SideNavigationRail> with MountedSetS
           ],
         ],
         if (hasLiveTv) 'liveTv',
-        if (hasExplore) ...[_kExplore, _kMyRequests],
+        if (hasExplore) _kExplore,
       ],
       if (_showDownloads) _kDownloads,
       _kSettings,
@@ -1152,32 +1150,17 @@ class SideNavigationRailState extends State<SideNavigationRail> with MountedSetS
     );
   }
 
-  /// MaggioFlix: Esplora (catalogo) e Richieste, due voci semplici. Cerca,
-  /// Le mie richieste, Tutte e Calendario sono pillole dentro Richieste.
+  /// MaggioFlix: una sola voce, Richieste. Cerca (il catalogo), Le mie
+  /// richieste, Tutte e Calendario sono pillole in cima alla pagina.
   Widget _buildRequestSection({required bool isCollapsed}) {
-    final isRequestTab = widget.selectedTab == NavigationTabId.explore;
-    return Column(
-      crossAxisAlignment: .start,
-      children: [
-        _buildNavItem(
-          icon: Symbols.library_add_rounded,
-          selectedIcon: Symbols.library_add_rounded,
-          label: Translations.of(context).navigation.explore,
-          isSelected: isRequestTab,
-          isCollapsed: isCollapsed,
-          onTap: () => widget.onDestinationSelected(NavigationTabId.explore),
-          focusNode: _focusTracker.get(_kExplore),
-        ),
-        _buildNavItem(
-          icon: Symbols.list_alt_rounded,
-          selectedIcon: Symbols.list_alt_rounded,
-          label: maggioflixRequestsLabel(),
-          isSelected: false,
-          isCollapsed: isCollapsed,
-          onTap: () => openMaggioflixRequests(context),
-          focusNode: _focusTracker.get(_kMyRequests),
-        ),
-      ],
+    return _buildNavItem(
+      icon: Symbols.list_alt_rounded,
+      selectedIcon: Symbols.list_alt_rounded,
+      label: maggioflixRequestsLabel(),
+      isSelected: widget.selectedTab == NavigationTabId.explore,
+      isCollapsed: isCollapsed,
+      onTap: () => widget.onDestinationSelected(NavigationTabId.explore),
+      focusNode: _focusTracker.get(_kExplore),
     );
   }
 
