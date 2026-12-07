@@ -1,11 +1,13 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:provider/provider.dart';
 
 import '../focus/focusable_action_bar.dart';
 import '../focus/hub_vertical_navigation.dart';
+import '../focus/key_event_utils.dart';
 import '../focus/locked_hub_controller.dart';
 import '../i18n/strings.g.dart';
 import '../media/ids.dart';
@@ -20,6 +22,7 @@ import '../providers/catalog_sources_provider.dart';
 import '../providers/explore_provider.dart';
 import '../services/catalog/catalog_source.dart';
 import '../services/settings_service.dart';
+import '../utils/layout_constants.dart';
 import '../utils/platform_detector.dart';
 import '../utils/provider_extensions.dart';
 import '../widgets/app_icon.dart';
@@ -92,6 +95,13 @@ class ExploreScreenState extends State<ExploreScreen>
   bool get _mfTabbed => !PlatformDetector.isTV() && !PlatformDetector.isDesktopOS();
   VoidCallback? _releaseLive;
 
+  // MaggioFlix (TV e computer): pillole in cima alla pagina Richieste. Cerca
+  // mostra il catalogo, le altre le richieste o il calendario.
+  MaggioflixRequestsView _mfView = MaggioflixRequestsView.search;
+  final _mfPillsKey = GlobalKey<FocusableActionBarState>();
+  final _mfPanelKey = GlobalKey<MaggioflixRequestsPanelState>();
+  bool get _mfSearch => _mfView == MaggioflixRequestsView.search;
+
   void _watchLive(bool on) {
     if (on) {
       _releaseLive ??= MaggioflixLive.instance.watch(_sources.seerrSource);
@@ -158,6 +168,63 @@ class ExploreScreenState extends State<ExploreScreen>
 
   void _updateMfPolling() => _mfRequests.pollingEnabled = _mfTabVisible && _mfTab == 1;
 
+  /// MaggioFlix (TV e computer): apre la pillola indicata, per esempio
+  /// "Le mie richieste" da una notifica.
+  void showMaggioflixView(MaggioflixRequestsView view) {
+    if (_mfTabbed) return;
+    _setMfView(view);
+    if (PlatformDetector.isTV()) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _focusMfPill();
+      });
+    }
+  }
+
+  void _setMfView(MaggioflixRequestsView view) {
+    if (view == _mfView) return;
+    setState(() => _mfView = view);
+  }
+
+  /// TV: fuoco sulla pillola scelta (o sull'ultima, arrivando da destra).
+  void _focusMfPill({bool last = false}) {
+    final index = last ? MaggioflixRequestsView.values.length - 1 : _mfView.index;
+    final node = _mfPillsKey.currentState?.getFocusNode(index);
+    if (node != null) {
+      node.requestFocus();
+    } else {
+      _actionBarKey.currentState?.requestFocusOnFirst();
+    }
+  }
+
+  /// TV: giù dalle pillole o dalla barra in alto, nel catalogo o nell'elenco.
+  void _focusMfContent() {
+    if (_mfSearch) {
+      _tvBrowseRailKey.currentState?.requestFocus();
+    } else {
+      FocusManager.instance.primaryFocus?.focusInDirection(TraversalDirection.down);
+    }
+  }
+
+  /// TV, elenco delle richieste o calendario: su e sinistra si muovono tra le
+  /// voci; dal bordo si torna alle pillole o al menu laterale.
+  KeyEventResult _handleMfPanelKey(FocusNode node, KeyEvent event) {
+    final back = handleBackKeyAction(event, _navigateToSidebar);
+    if (back != KeyEventResult.ignored) return back;
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) return KeyEventResult.ignored;
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.arrowUp) {
+      final moved = FocusManager.instance.primaryFocus?.focusInDirection(TraversalDirection.up) ?? false;
+      if (!moved) _focusMfPill();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowLeft) {
+      final moved = FocusManager.instance.primaryFocus?.focusInDirection(TraversalDirection.left) ?? false;
+      if (!moved) _navigateToSidebar();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
   /// A live query belongs to the source it was typed against, so a source
   /// switch re-runs it instead of leaving the previous source's results
   /// sitting under the new source's name.
@@ -179,6 +246,10 @@ class ExploreScreenState extends State<ExploreScreen>
   /// Pull-to-refresh and the toolbar refresh action: re-run the query that is
   /// actually on screen, not the hidden rows behind it.
   Future<void> _handleRefresh() {
+    if (!_mfSearch) {
+      _mfPanelKey.currentState?.reload();
+      return Future<void>.value();
+    }
     final query = searchController.text.trim();
     if (query.isNotEmpty) return runSearch(query);
     return _explore.load();
@@ -198,6 +269,7 @@ class ExploreScreenState extends State<ExploreScreen>
     _watchLive(true);
     _updateMfPolling();
     if (_mfTabbed) _mfRequests.silentReload();
+    if (!_mfSearch) setState(() {});
   }
 
   @override
@@ -205,6 +277,7 @@ class ExploreScreenState extends State<ExploreScreen>
     _mfTabVisible = false;
     _watchLive(false);
     _updateMfPolling();
+    if (!_mfSearch) setState(() {});
   }
 
   @override
@@ -220,13 +293,14 @@ class ExploreScreenState extends State<ExploreScreen>
   @override
   void focusActiveTabIfReady() {
     if (PlatformDetector.isTV()) {
-      if (_explore.rowHubs.isNotEmpty) {
+      if (_mfSearch && _explore.rowHubs.isNotEmpty) {
         _tvBrowseRailKey.currentState?.requestFocus();
       } else {
-        _actionBarKey.currentState?.requestFocusOnFirst();
+        _focusMfPill();
       }
       return;
     }
+    if (!_mfSearch) return;
     if (searchIsActive) {
       // Never re-open the soft keyboard on a tab switch when results are
       // already there to land on.
@@ -384,14 +458,8 @@ class ExploreScreenState extends State<ExploreScreen>
       actions: [
         FocusableActionBar(
           key: _actionBarKey,
-          onNavigateDown: searchFocusNode.requestFocus,
+          onNavigateDown: _mfSearch ? searchFocusNode.requestFocus : null,
           actions: [
-            if (sources.seerrSource != null)
-              FocusableAction(
-                icon: Symbols.list_alt_rounded,
-                tooltip: maggioflixMyRequestsLabel(),
-                onPressed: () => openMaggioflixRequests(context),
-              ),
             FocusableAction(icon: Symbols.refresh_rounded, tooltip: t.common.refresh, onPressed: manualRefresh),
           ],
         ),
@@ -419,14 +487,22 @@ class ExploreScreenState extends State<ExploreScreen>
       physics: const AlwaysScrollableScrollPhysics(),
       slivers: [
         appBar(),
-        SliverToBoxAdapter(child: MaggioflixQuotaBanner(onOpenRequests: () => openMaggioflixRequests(context))),
-        searchField(),
+        SliverToBoxAdapter(
+          child: MaggioflixQuotaBanner(onOpenRequests: () => _setMfView(MaggioflixRequestsView.mine)),
+        ),
+        SliverToBoxAdapter(child: _buildMfPills()),
+        if (_mfSearch) searchField(),
         ...body,
       ],
     );
 
     Widget content;
-    if (searchIsActive) {
+    if (!_mfSearch) {
+      content = scroll([
+        MaggioflixRequestsPanel(key: _mfPanelKey, view: _mfView, active: _mfTabVisible),
+        const SliverToBoxAdapter(child: SizedBox(height: 16)),
+      ]);
+    } else if (searchIsActive) {
       content = scroll([_buildSearchResults()]);
     } else if (rowHubs.isEmpty && explore.isLoading) {
       content = scroll(const [SliverFillRemaining(child: Center(child: CircularProgressIndicator()))]);
@@ -475,6 +551,25 @@ class ExploreScreenState extends State<ExploreScreen>
       body: RefreshIndicator(
         onRefresh: _handleRefresh,
         child: SafeArea(top: false, bottom: false, child: content),
+      ),
+    );
+  }
+
+  /// MaggioFlix (computer): pillole della pagina Richieste.
+  Widget _buildMfPills() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: [
+          for (final view in MaggioflixRequestsView.values)
+            MfToggleChip(
+              label: maggioflixRequestsViewLabel(view),
+              selected: _mfView == view,
+              onTap: () => _setMfView(view),
+            ),
+        ],
       ),
     );
   }
@@ -542,12 +637,12 @@ class ExploreScreenState extends State<ExploreScreen>
           const SizedBox(width: 16),
           FocusableActionBar(
             key: _actionBarKey,
-            onNavigateLeft: _navigateToSidebar,
-            onNavigateDown: _tvBrowseRailKey.currentState?.requestFocus,
+            onNavigateLeft: () => _focusMfPill(last: true),
+            onNavigateDown: _focusMfContent,
             onBack: _navigateToSidebar,
             spacing: 4,
             actions: [
-              if (active != null && sources.exploreSources.length > 1)
+              if (_mfSearch && active != null && sources.exploreSources.length > 1)
                 FocusableAction(
                   debugLabel: 'ExploreSourceSwitcher',
                   onPressed: () => _sourceMenuKey.currentState?.showButtonMenu(focusFirstItem: true),
@@ -561,8 +656,9 @@ class ExploreScreenState extends State<ExploreScreen>
                     parentOwnsFocus: true,
                   ),
                 ),
-              if (active != null)
+              if (_mfSearch && active != null)
                 FocusableAction(
+                  debugLabel: 'ExploreSearch',
                   icon: Symbols.search_rounded,
                   iconColor: foregroundColor,
                   tooltip: t.common.search,
@@ -571,10 +667,11 @@ class ExploreScreenState extends State<ExploreScreen>
                   ).push(MaterialPageRoute<void>(builder: (_) => CatalogSearchScreen(source: active))),
                 ),
               FocusableAction(
+                debugLabel: 'ExploreRefresh',
                 icon: Symbols.refresh_rounded,
                 iconColor: foregroundColor,
                 tooltip: t.common.refresh,
-                onPressed: () => unawaited(_explore.load()),
+                onPressed: () => unawaited(_handleRefresh()),
               ),
             ],
           ),
@@ -788,7 +885,24 @@ class ExploreScreenState extends State<ExploreScreen>
     );
   }
 
+  /// TV: la barra in alto e le pillole restano ferme cambiando pillola, così
+  /// il fuoco del telecomando non si perde; sotto, il catalogo o le richieste.
   Widget _buildTvContent(List<ExploreRowHub> rowHubs, CatalogSourcesProvider sources) {
+    return Material(
+      type: MaterialType.transparency,
+      child: Stack(
+        fit: StackFit.expand,
+        clipBehavior: Clip.none,
+        children: [
+          if (_mfSearch) _buildTvCatalog(rowHubs) else _buildTvRequests(),
+          TvToolbarOverlay(child: _buildTvToolbar(sources)),
+          _buildTvPills(),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildTvCatalog(List<ExploreRowHub> rowHubs) {
     final tvHubs = [for (final rowHub in rowHubs) rowHub.hub];
     return TvSpotlightScaffold(
       hubs: tvHubs,
@@ -831,15 +945,65 @@ class ExploreScreenState extends State<ExploreScreen>
                   final rowHub = _rowForHub(hub);
                   return rowHub == null ? () => Future.value(hub.items) : () => _explore.loadAllForHub(rowHub);
                 },
-                onNavigateUp: _actionBarKey.currentState?.requestFocusOnFirst,
+                onNavigateUp: _focusMfPill,
                 onNavigateToSidebar: _navigateToSidebar,
                 onBack: _navigateToSidebar,
                 tallPosterScale: TvBrowseRailLayout.compactTallPosterScale,
                 widePosterScale: TvBrowseRailLayout.compactEpisodeThumbnailScale,
               ),
             ),
-          TvToolbarOverlay(child: _buildTvToolbar(sources)),
         ],
+      ),
+    );
+  }
+
+  /// TV: le mie richieste, tutte o il calendario, sotto la barra in alto.
+  Widget _buildTvRequests() {
+    return Material(
+      color: Theme.of(context).scaffoldBackgroundColor,
+      child: Focus(
+        canRequestFocus: false,
+        skipTraversal: true,
+        onKeyEvent: _handleMfPanelKey,
+        child: CustomScrollView(
+          slivers: [
+            SliverToBoxAdapter(child: SizedBox(height: MediaQuery.paddingOf(context).top + 72)),
+            MaggioflixRequestsPanel(key: _mfPanelKey, view: _mfView, active: _mfTabVisible),
+            const SliverToBoxAdapter(child: SizedBox(height: 32)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// TV: pillole in alto a sinistra, all'altezza della barra in alto.
+  Widget _buildTvPills() {
+    final scale = TvLayoutConstants.scaleOf(context);
+    return Positioned(
+      top: MediaQuery.paddingOf(context).top + 13,
+      left: (24 * scale).clamp(18.0, 40.0).toDouble(),
+      child: ExcludeFocusTraversal(
+        child: FocusableActionBar(
+          key: _mfPillsKey,
+          spacing: 8,
+          onNavigateLeft: _navigateToSidebar,
+          onNavigateRight: () => _actionBarKey.currentState?.requestFocusOnFirst(),
+          onNavigateDown: _focusMfContent,
+          onBack: _navigateToSidebar,
+          actions: [
+            for (final view in MaggioflixRequestsView.values)
+              FocusableAction(
+                debugLabel: 'MaggioflixPill.${view.name}',
+                onPressed: () => _setMfView(view),
+                builder: (context, state) => MfToggleChip(
+                  label: maggioflixRequestsViewLabel(view),
+                  selected: _mfView == view,
+                  focused: state.showFocus,
+                  onTap: () => _setMfView(view),
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }
