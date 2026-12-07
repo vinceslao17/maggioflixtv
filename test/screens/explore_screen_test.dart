@@ -247,8 +247,14 @@ void main() {
     expect(FocusManager.instance.primaryFocus?.debugLabel, 'tv_browse_rail');
     expect(find.byTooltip(t.explore.selectSource), findsOneWidget);
 
+    // MaggioFlix: UP lands on the Requests pills; the toolbar sits to their right.
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
     await tester.pump();
+    expect(FocusManager.instance.primaryFocus?.debugLabel, 'MaggioflixPill.search');
+    for (var i = 0; i < 4; i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump();
+    }
     expect(FocusManager.instance.primaryFocus?.debugLabel, 'ExploreSourceSwitcher');
 
     await tester.sendKeyEvent(LogicalKeyboardKey.select);
@@ -299,6 +305,10 @@ void main() {
     tester.state<ExploreScreenState>(find.byType(ExploreScreen)).focusActiveTabIfReady();
     await tester.pump();
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    // MaggioFlix: past the four Requests pills to the source switcher.
+    for (var i = 0; i < 4; i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    }
     await tester.sendKeyEvent(LogicalKeyboardKey.select);
     await tester.pumpAndSettle();
 
@@ -447,6 +457,12 @@ void main() {
 
     tester.state<ExploreScreenState>(find.byType(ExploreScreen)).focusActiveTabIfReady();
     await tester.pump();
+    // MaggioFlix: with no rows the selected Requests pill takes focus.
+    expect(FocusManager.instance.primaryFocus?.debugLabel, 'MaggioflixPill.search');
+    for (var i = 0; i < 4; i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump();
+    }
     expect(FocusManager.instance.primaryFocus?.debugLabel, 'ExploreSourceSwitcher');
     expect(find.byTooltip(t.explore.selectSource), findsOneWidget);
 
