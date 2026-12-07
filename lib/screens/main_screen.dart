@@ -25,6 +25,7 @@ import '../widgets/app_icon.dart';
 import '../utils/iphone_duo.dart';
 import '../utils/platform_detector.dart';
 import '../maggioflix/availability.dart';
+import '../maggioflix/requests.dart';
 import '../utils/snackbar_helper.dart';
 import '../utils/update_dialog.dart';
 import '../utils/video_player_navigation.dart';
@@ -545,6 +546,7 @@ class _MainScreenState extends State<MainScreen>
 
     WidgetsBinding.instance.addObserver(this);
     _contentFocusScope.addListener(_syncSidebarFocusWithContent);
+    maggioflixShowRequestsTab = _showMaggioflixRequests;
 
     if (PlatformDetector.isDesktopOS()) {
       windowManager.addListener(this);
@@ -1064,6 +1066,7 @@ class _MainScreenState extends State<MainScreen>
   @override
   void dispose() {
     _maggioflixAvailability?.dispose();
+    if (maggioflixShowRequestsTab == _showMaggioflixRequests) maggioflixShowRequestsTab = null;
     if (_watchTogether?.navigatorOpener == _navigateToWatchTogetherMedia) _watchTogether?.navigatorOpener = null;
     WidgetsBinding.instance.removeObserver(this);
     _profileRouteObserver?.unsubscribe(this);
@@ -1865,6 +1868,22 @@ class _MainScreenState extends State<MainScreen>
       _onScreen<LibraryLoadable>(NavigationTabId.libraries, (screen) => screen.loadLibraryByKey(libraryGlobalKey));
       _onScreen<FocusableTab>(NavigationTabId.libraries, (screen) => screen.focusActiveTabIfReady());
     });
+  }
+
+  /// MaggioFlix: "Le mie richieste" (notifiche, link) apre la voce Richieste
+  /// del menu laterale sulla pillola indicata. Falso quando non si può: chi
+  /// chiama apre allora la pagina a sé.
+  bool _showMaggioflixRequests(MaggioflixRequestsView view) {
+    if (!mounted || !PlatformDetector.shouldUseSideNavigation(context)) return false;
+    if (!(ModalRoute.of(context)?.isCurrent ?? true)) return false;
+    if (!_getVisibleTabs(_isOffline).any((tab) => tab.id == NavigationTabId.explore)) return false;
+    _selectTab(NavigationTabId.explore);
+    // A first visit promotes ExploreScreen in _selectTab: wait for its State.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _onScreen<ExploreScreenState>(NavigationTabId.explore, (screen) => screen.showMaggioflixView(view));
+    });
+    return true;
   }
 
   void _openSettings() {
