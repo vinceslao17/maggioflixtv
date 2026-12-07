@@ -10,6 +10,7 @@ import 'package:intl/intl.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:provider/provider.dart';
 
+import '../focus/focus_theme.dart';
 import '../focus/input_mode_tracker.dart';
 import '../i18n/app_locale_utils.dart';
 import '../i18n/strings.g.dart';
@@ -19,7 +20,6 @@ import '../providers/catalog_sources_provider.dart';
 import '../services/deep_links/deep_link_service.dart';
 import 'calendar.dart';
 import 'live.dart';
-import '../screens/catalog_search_screen.dart';
 import '../utils/platform_detector.dart';
 import '../services/catalog/seerr_catalog_source.dart';
 import '../utils/app_logger.dart';
@@ -248,9 +248,27 @@ String maggioflixRequestsLabel() => _tr('Richieste', 'Requests');
 
 String maggioflixMyRequestsLabel() => _tr('Le mie richieste', 'My requests');
 
-/// Apre la pagina "Le mie richieste".
+/// TV e computer: le pillole in cima alla pagina Richieste del menu laterale.
+/// Cerca mostra il catalogo, le altre l'elenco delle richieste o il calendario.
+enum MaggioflixRequestsView { search, mine, all, calendar }
+
+String maggioflixRequestsViewLabel(MaggioflixRequestsView view) => switch (view) {
+  MaggioflixRequestsView.search => _tr('Cerca', 'Search'),
+  MaggioflixRequestsView.mine => maggioflixMyRequestsLabel(),
+  MaggioflixRequestsView.all => _tr('Tutte le richieste', 'All requests'),
+  MaggioflixRequestsView.calendar => maggioflixCalendarLabel(),
+};
+
+/// TV e computer: apre la voce Richieste del menu laterale sulla pillola
+/// indicata. La registra la schermata principale; risponde false quando non
+/// si può (voce nascosta o un'altra pagina aperta sopra).
+bool Function(MaggioflixRequestsView view)? maggioflixShowRequestsTab;
+
+/// Apre "Le mie richieste": su TV e computer nella voce Richieste del menu
+/// laterale, altrimenti in una pagina a sé.
 void openMaggioflixRequests(BuildContext context) {
   final phone = !PlatformDetector.isTV() && !PlatformDetector.isDesktopOS();
+  if (!phone && (maggioflixShowRequestsTab?.call(MaggioflixRequestsView.mine) ?? false)) return;
   unawaited(
     Navigator.of(context).push(
       MaterialPageRoute<void>(
@@ -741,6 +759,9 @@ class MfRequestsController extends ChangeNotifier {
   }
 }
 
+/// Pagina a sé "Le mie richieste" su TV e computer, quando la voce Richieste
+/// del menu laterale non si può aprire (per esempio da una notifica arrivata
+/// sopra un'altra pagina). Le pillole sono le stesse, senza Cerca.
 class MaggioflixRequestsScreen extends StatefulWidget {
   const MaggioflixRequestsScreen({super.key});
 
@@ -748,42 +769,121 @@ class MaggioflixRequestsScreen extends StatefulWidget {
   State<MaggioflixRequestsScreen> createState() => _MaggioflixRequestsScreenState();
 }
 
-enum _MfTvView { mine, all, calendar }
-
 class _MaggioflixRequestsScreenState extends State<MaggioflixRequestsScreen> {
-  final MfRequestsController _controller = MfRequestsController();
+  final GlobalKey<MaggioflixRequestsPanelState> _panel = GlobalKey<MaggioflixRequestsPanelState>();
+  MaggioflixRequestsView _view = MaggioflixRequestsView.mine;
+
+  Widget _pills() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: [
+          for (final view in MaggioflixRequestsView.values)
+            if (view != MaggioflixRequestsView.search)
+              MfToggleChip(
+                label: maggioflixRequestsViewLabel(view),
+                selected: _view == view,
+                onTap: () => setState(() => _view = view),
+              ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return FocusedScrollScaffold(
+      title: Text(maggioflixRequestsLabel()),
+      actions: [
+        IconButton(
+          tooltip: t.common.refresh,
+          icon: const AppIcon(Symbols.refresh_rounded, fill: 1),
+          onPressed: () => _panel.currentState?.reload(),
+        ),
+      ],
+      slivers: [
+        const SliverToBoxAdapter(child: MaggioflixQuotaBanner()),
+        SliverToBoxAdapter(child: _pills()),
+        MaggioflixRequestsPanel(key: _panel, view: _view, autofocusFirst: InputModeTracker.isKeyboardMode(context)),
+        const SliverToBoxAdapter(child: SizedBox(height: 24)),
+      ],
+    );
+  }
+}
+
+/// TV e computer: le mie richieste, quelle di tutti o il calendario, sotto le
+/// pillole della pagina Richieste. È uno sliver, da mettere in una lista.
+class MaggioflixRequestsPanel extends StatefulWidget {
+  /// Le mie richieste, tutte o calendario (Cerca resta alla pagina).
+  final MaggioflixRequestsView view;
+
+  /// Falso quando la pagina non si vede: niente aggiornamenti in sottofondo.
+  final bool active;
+
+  /// Fuoco sulla prima richiesta appena compare (pagina a sé su TV).
+  final bool autofocusFirst;
+
+  const MaggioflixRequestsPanel({super.key, required this.view, this.active = true, this.autofocusFirst = false});
+
+  @override
+  State<MaggioflixRequestsPanel> createState() => MaggioflixRequestsPanelState();
+}
+
+class MaggioflixRequestsPanelState extends State<MaggioflixRequestsPanel> {
+  final MfRequestsController _mine = MfRequestsController();
 
   /// Richieste di tutti: si carica solo la prima volta che le apri.
   MfRequestsController? _all;
   final GlobalKey<MfMonthCalendarState> _calendar = GlobalKey<MfMonthCalendarState>();
-  _MfTvView _view = _MfTvView.mine;
+  SeerrCatalogSource? _source;
+  bool _bound = false;
   VoidCallback? _releaseLive;
 
-  MfRequestsController get _current => _view == _MfTvView.all ? (_all ?? _controller) : _controller;
+  bool get _isAll => widget.view == MaggioflixRequestsView.all;
+
+  MfRequestsController get _current => _isAll ? (_all ?? _mine) : _mine;
 
   @override
   void initState() {
     super.initState();
-    _controller.addListener(_changed);
+    _mine.addListener(_changed);
+    _prepareView();
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final source = Provider.of<CatalogSourcesProvider>(context).seerrSource;
+    _source = Provider.of<CatalogSourcesProvider>(context).seerrSource;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      _controller.bind(source);
-      _releaseLive ??= MaggioflixLive.instance.watch(source);
-      MaggioflixLive.instance.updateSource(source);
+      _bound = true;
+      _mine.bind(_source);
+      _all?.bind(_source);
+      _updateLive();
     });
+  }
+
+  @override
+  void didUpdateWidget(MaggioflixRequestsPanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.view != widget.view) {
+      _prepareView();
+      if (widget.view != MaggioflixRequestsView.calendar) _current.silentReload();
+    }
+    if (oldWidget.active != widget.active) {
+      _updatePolling();
+      _updateLive();
+      if (widget.active && widget.view != MaggioflixRequestsView.calendar) _current.silentReload();
+    }
   }
 
   @override
   void dispose() {
     _releaseLive?.call();
-    _controller.removeListener(_changed);
-    _controller.dispose();
+    _mine.removeListener(_changed);
+    _mine.dispose();
     _all?.removeListener(_changed);
     _all?.dispose();
     super.dispose();
@@ -793,144 +893,115 @@ class _MaggioflixRequestsScreenState extends State<MaggioflixRequestsScreen> {
     if (mounted) setState(() {});
   }
 
-  void _select(_MfTvView view) {
-    if (view == _view) return;
-    if (view == _MfTvView.all && _all == null) {
-      _all = MfRequestsController(scope: MfRequestsScope.all, follow: _controller)..addListener(_changed);
-      _all!.bind(_controller.source);
+  void _prepareView() {
+    if (_isAll && _all == null) {
+      final all = MfRequestsController(scope: MfRequestsScope.all, follow: _mine)..addListener(_changed);
+      _all = all;
+      if (_bound) all.bind(_source);
     }
-    _all?.pollingEnabled = view == _MfTvView.all;
-    _controller.pollingEnabled = view != _MfTvView.all;
-    if (view == _MfTvView.all) _all?.silentReload();
-    setState(() => _view = view);
+    _updatePolling();
   }
 
-  void _openSearch() {
-    final source = _controller.source;
-    if (source == null) return;
-    unawaited(Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => CatalogSearchScreen(source: source))));
+  /// Si aggiorna da solo solo l'elenco che si vede (quello di tutti segue il mio).
+  void _updatePolling() {
+    final listShown = widget.active && widget.view != MaggioflixRequestsView.calendar;
+    _mine.pollingEnabled = listShown;
+    _all?.pollingEnabled = listShown && _isAll;
   }
 
-  Widget _pills() {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
-      child: Wrap(
-        spacing: 8,
-        runSpacing: 8,
-        children: [
-          MfToggleChip(label: _tr('Cerca', 'Search'), selected: false, onTap: _openSearch),
-          MfToggleChip(
-            label: maggioflixMyRequestsLabel(),
-            selected: _view == _MfTvView.mine,
-            onTap: () => _select(_MfTvView.mine),
-          ),
-          MfToggleChip(
-            label: _tr('Tutte le richieste', 'All requests'),
-            selected: _view == _MfTvView.all,
-            onTap: () => _select(_MfTvView.all),
-          ),
-          MfToggleChip(
-            label: maggioflixCalendarLabel(),
-            selected: _view == _MfTvView.calendar,
-            onTap: () => _select(_MfTvView.calendar),
-          ),
-        ],
+  void _updateLive() {
+    if (!_bound) return;
+    if (widget.active) {
+      _releaseLive ??= MaggioflixLive.instance.watch(_source);
+      MaggioflixLive.instance.updateSource(_source);
+    } else {
+      _releaseLive?.call();
+      _releaseLive = null;
+    }
+  }
+
+  /// Pulsante Aggiorna della pagina.
+  void reload() {
+    if (widget.view == MaggioflixRequestsView.calendar) {
+      unawaited(_calendar.currentState?.reload(force: true));
+    } else {
+      unawaited(_current.load());
+    }
+  }
+
+  Widget _message(Widget child) {
+    return SliverToBoxAdapter(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 48),
+        child: Center(child: child),
       ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    final autofocusFirst = InputModeTracker.isKeyboardMode(context);
-    final theme = Theme.of(context);
-    final c = _current;
-    final isCalendar = _view == _MfTvView.calendar;
-    final showRequester = _view == _MfTvView.all;
-    return FocusedScrollScaffold(
-      title: Text(_tr('Richieste', 'Requests')),
-      actions: [
-        IconButton(
-          tooltip: t.common.refresh,
-          icon: const AppIcon(Symbols.refresh_rounded, fill: 1),
-          onPressed: () {
-            if (isCalendar) {
-              unawaited(_calendar.currentState?.reload(force: true));
-            } else {
-              unawaited(c.load());
-            }
-          },
-        ),
-      ],
-      slivers: [
-        const SliverToBoxAdapter(child: MaggioflixQuotaBanner()),
-        SliverToBoxAdapter(child: _pills()),
-        if (isCalendar)
-          SliverPadding(
-            padding: const EdgeInsets.fromLTRB(24, 0, 24, 32),
-            sliver: SliverToBoxAdapter(
-              child: LayoutBuilder(
-                builder: (context, constraints) => MfMonthCalendar(key: _calendar, wide: constraints.maxWidth >= 820),
-              ),
-            ),
-          )
-        else if (c.loading)
-          const SliverFillRemaining(hasScrollBody: false, child: Center(child: CircularProgressIndicator()))
-        else if (c.failed)
-          SliverFillRemaining(
-            hasScrollBody: false,
-            child: Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(_tr('Impossibile caricare le richieste.', 'Could not load the requests.')),
-                  const SizedBox(height: 12),
-                  OutlinedButton(onPressed: () => unawaited(c.load()), child: Text(t.common.retry)),
-                ],
-              ),
-            ),
-          )
-        else if (c.requests.isEmpty)
-          SliverFillRemaining(
-            hasScrollBody: false,
-            child: Center(
-              child: Text(
-                showRequester
-                    ? _tr('Nessuna richiesta sul server.', 'No requests on the server.')
-                    : _tr('Non hai ancora fatto richieste.', "You haven't requested anything yet."),
-                style: theme.textTheme.bodyLarge,
-              ),
-            ),
-          )
-        else ...[
-          SliverList(
-            delegate: SliverChildBuilderDelegate(
-              (context, index) => _RequestTile(
-                key: ValueKey('mf-request-${_view.name}-${c.requests[index].id}'),
-                request: c.requests[index],
-                item: c.itemFor(c.requests[index]),
-                autofocus: autofocusFirst && index == 0,
-                showRequester: showRequester,
-              ),
-              childCount: c.requests.length,
-            ),
+    if (widget.view == MaggioflixRequestsView.calendar) {
+      return SliverPadding(
+        padding: const EdgeInsets.fromLTRB(24, 0, 24, 32),
+        sliver: SliverToBoxAdapter(
+          child: LayoutBuilder(
+            builder: (context, constraints) => MfMonthCalendar(key: _calendar, wide: constraints.maxWidth >= 820),
           ),
-          if (c.requests.length < c.total)
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Center(
-                  child: c.loadingMore
-                      ? const CircularProgressIndicator()
-                      : OutlinedButton(
-                          onPressed: () => unawaited(c.loadMore()),
-                          child: Text(_tr('Mostra altre', 'Show more')),
-                        ),
-                ),
-              ),
+        ),
+      );
+    }
+
+    final c = _current;
+    final showRequester = _isAll;
+    if (c.loading) return _message(const CircularProgressIndicator());
+    if (c.failed) {
+      return _message(
+        Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(_tr('Impossibile caricare le richieste.', 'Could not load the requests.')),
+            const SizedBox(height: 12),
+            OutlinedButton(onPressed: () => unawaited(c.load()), child: Text(t.common.retry)),
+          ],
+        ),
+      );
+    }
+    if (c.requests.isEmpty) {
+      return _message(
+        Text(
+          showRequester
+              ? _tr('Nessuna richiesta sul server.', 'No requests on the server.')
+              : _tr('Non hai ancora fatto richieste.', "You haven't requested anything yet."),
+          style: Theme.of(context).textTheme.bodyLarge,
+        ),
+      );
+    }
+
+    final hasMore = c.requests.length < c.total;
+    return SliverList(
+      delegate: SliverChildBuilderDelegate((context, index) {
+        if (index == c.requests.length) {
+          return Padding(
+            padding: const EdgeInsets.all(16),
+            child: Center(
+              child: c.loadingMore
+                  ? const CircularProgressIndicator()
+                  : OutlinedButton(
+                      onPressed: () => unawaited(c.loadMore()),
+                      child: Text(_tr('Mostra altre', 'Show more')),
+                    ),
             ),
-          const SliverToBoxAdapter(child: SizedBox(height: 24)),
-        ],
-      ],
+          );
+        }
+        final request = c.requests[index];
+        return _RequestTile(
+          key: ValueKey('mf-request-${widget.view.name}-${request.id}'),
+          request: request,
+          item: c.itemFor(request),
+          autofocus: widget.autofocusFirst && index == 0,
+          showRequester: showRequester,
+        );
+      }, childCount: c.requests.length + (hasMore ? 1 : 0)),
     );
   }
 }
@@ -1973,28 +2044,45 @@ class MfToggleChip extends StatelessWidget {
   final bool selected;
   final VoidCallback onTap;
 
-  const MfToggleChip({super.key, required this.label, required this.selected, required this.onTap});
+  /// Fuoco del telecomando quando la pillola sta in una barra che lo gestisce
+  /// da sé (pagina Richieste su TV): bordo colorato e pillola un po' più grande.
+  final bool focused;
+
+  const MfToggleChip({
+    super.key,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+    this.focused = false,
+  });
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
+    final border = focused
+        ? BorderSide(color: FocusTheme.getFocusBorderColor(context), width: FocusTheme.focusBorderWidth)
+        : BorderSide(color: selected ? scheme.onSurface : scheme.outlineVariant);
     return Semantics(
       selected: selected,
       button: true,
-      child: Material(
-        color: selected ? scheme.onSurface : Colors.transparent,
-        shape: StadiumBorder(side: BorderSide(color: selected ? scheme.onSurface : scheme.outlineVariant)),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: onTap,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
-            child: Text(
-              label,
-              style: theme.textTheme.labelLarge?.copyWith(
-                color: selected ? scheme.surface : scheme.onSurface.withValues(alpha: 0.85),
-                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+      child: AnimatedScale(
+        scale: focused ? 1.06 : 1.0,
+        duration: FocusTheme.getAnimationDuration(context),
+        child: Material(
+          color: selected ? scheme.onSurface : Colors.transparent,
+          shape: StadiumBorder(side: border),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: onTap,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
+              child: Text(
+                label,
+                style: theme.textTheme.labelLarge?.copyWith(
+                  color: selected ? scheme.surface : scheme.onSurface.withValues(alpha: 0.85),
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                ),
               ),
             ),
           ),
