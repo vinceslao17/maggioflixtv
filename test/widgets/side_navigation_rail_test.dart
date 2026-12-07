@@ -453,20 +453,20 @@ void main() {
     await tester.pumpAndSettle();
   });
 
-  testWidgets('Explore item follows the showExploreTab appearance setting', (tester) async {
+  testWidgets('Requests item (MaggioFlix) follows the showExploreTab appearance setting', (tester) async {
     final catalogSources = _FakeCatalogSourcesProvider();
     addTearDown(catalogSources.dispose);
 
     await _pumpBasicRail(tester, alwaysExpanded: true, catalogSources: catalogSources);
-    expect(find.widgetWithText(NavigationRailItem, 'Explore'), findsOneWidget);
+    expect(find.widgetWithText(NavigationRailItem, 'Requests'), findsOneWidget);
 
     await SettingsService.instance.write(SettingsService.showExploreTab, false);
     await tester.pumpAndSettle();
-    expect(find.widgetWithText(NavigationRailItem, 'Explore'), findsNothing);
+    expect(find.widgetWithText(NavigationRailItem, 'Requests'), findsNothing);
 
     await SettingsService.instance.write(SettingsService.showExploreTab, true);
     await tester.pumpAndSettle();
-    expect(find.widgetWithText(NavigationRailItem, 'Explore'), findsOneWidget);
+    expect(find.widgetWithText(NavigationRailItem, 'Requests'), findsOneWidget);
   });
 
   testWidgets('collapsing the Libraries section survives a fresh rail', (tester) async {
